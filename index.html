@@ -2,13 +2,13 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<title>Yüz Tanıma</title>
+<title>Kişi Tanıma</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Yüz Tanıma">
+<meta name="apple-mobile-web-app-title" content="Kişi Tanıma">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='60' text-anchor='middle'%3E%F0%9F%99%82%3C/text%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='60' text-anchor='middle'%3E%F0%9F%9A%B6%3C/text%3E%3C/svg%3E">
 <style>
   :root { color-scheme: light dark; --bg:#fff; --fg:#111; --mut:#6b7280; --chip:#e5e7eb; --btn:#2563eb; --off:#9ca3af; }
   @media (prefers-color-scheme: dark) { :root { --bg:#111; --fg:#f3f4f6; --mut:#9ca3af; --chip:#2a2a2a; --off:#4b5563; } }
@@ -37,9 +37,10 @@
 <video id="v" playsinline muted autoplay></video>
 <div class="status" id="status">Yükleniyor…</div>
 
-<div class="row"><span>Hassasiyet</span><input type="range" id="thr" min="0.3" max="0.9" step="0.01" value="0.55"><span id="thrv" style="width:40px">0.55</span></div>
+<div class="row"><span>Hassasiyet</span><input type="range" id="thr" min="0.6" max="0.95" step="0.01" value="0.82"><span id="thrv" style="width:40px">0.82</span></div>
+<div class="small">Yüksek değer daha sıkı eşleşme demek. Kutudaki sayı eşleşme puanıdır, ona bakarak ayarla.</div>
 
-<div class="scroll" id="filters"></div>
+<div class="scroll" id="filters" style="margin-top:8px"></div>
 
 <div id="dogbox">
   <div class="row">
@@ -59,15 +60,21 @@
   <button id="add">Kişi ekle</button>
   <div class="scroll" id="people"></div>
 </div>
-<div class="small">Silmek için kişinin yanındaki × işaretine dokun. Veriler sadece bu cihazda saklanır.</div>
+<div class="small">Kişileri yüzünden değil, vücut ve kıyafet görünümünden tanır. Kıyafet değişirse yeniden kaydet. Silmek için × işaretine dokun. Veriler sadece bu cihazda saklanır.</div>
 
-<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/dist/face-api.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const video = $('v'), cv = $('c'), ctx = cv.getContext('2d', { willReadFrequently: true });
 const tmp = document.createElement('canvas'), tctx = tmp.getContext('2d');
-const MODELS = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/model/';
-const SAMPLES = 15;
+const crop = document.createElement('canvas'); crop.width = 224; crop.height = 224;
+const cctx = crop.getContext('2d', { willReadFrequently: true });
+const small = document.createElement('canvas'); small.width = 32; small.height = 64;
+const sctx = small.getContext('2d', { willReadFrequently: true });
+
+const SAMPLES = 12;
 const FILTERS = [['none','Normal'],['mono','Siyah-Beyaz'],['sepia','Sepya'],['invert','Negatif'],['comic','Çizgi'],['pixel','Piksel'],['dog','🐶 Köpek'],['bday','🎉 Doğum günü']];
 
 // Doğum günü yazısındaki ismi buradan değiştir
@@ -75,13 +82,17 @@ const BDAY_NAME = 'Göktuğ';
 const BDAY_TEXT = 'İyi ki doğdun ' + BDAY_NAME + '! 🎉';
 const CONFETTI_COLORS = ['#f43f5e', '#f59e0b', '#10b981', '#3b82f6', '#a855f7', '#eab308', '#ec4899'];
 
-let filter = 'none', faces = [], ready = false, busy = false;
+let filter = 'none', tracks = [], ready = false, busy = false;
 let people = {}, enrollName = null, enrollLeft = 0, lastEnroll = 0, k = 1;
 let confetti = [], textStart = 0;
-try { people = JSON.parse(localStorage.getItem('faces') || '{}'); } catch (e) {}
+let detector = null, net = null;
+try { people = JSON.parse(localStorage.getItem('bodies') || '{}'); } catch (e) {}
 
 function status(t) { $('status').textContent = t; }
-function save() { try { localStorage.setItem('faces', JSON.stringify(people)); } catch (e) {} }
+function save() {
+  try { localStorage.setItem('bodies', JSON.stringify(people)); }
+  catch (e) { status('Kayıt cihaza sığmadı, bir kişiyi silmeyi dene'); }
+}
 
 // ---------- UI ----------
 function renderFilters() {
@@ -113,8 +124,8 @@ $('thr').oninput = e => $('thrv').textContent = (+e.target.value).toFixed(2);
 $('add').onclick = () => {
   const n = (prompt('Kişinin adı') || '').trim();
   if (!n) return;
-  enrollName = n; enrollLeft = SAMPLES; if (!people[n]) people[n] = [];
-  status('Kameraya bakın, başınızı hafifçe çevirin…');
+  enrollName = n; enrollLeft = SAMPLES; people[n] = [];
+  status('Tüm vücudunla kameraya dur, yavaşça dön ve biraz yaklaş / uzaklaş…');
 };
 renderFilters(); renderPeople();
 
@@ -151,7 +162,6 @@ $('dogfile').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
   const r = new FileReader();
   r.onload = () => {
-    // küçültüp sakla
     const im = new Image();
     im.onload = () => {
       const m = 800, s = Math.min(1, m / Math.max(im.width, im.height));
@@ -173,6 +183,15 @@ function T(x, y) {
   if ($('mirror').checked) { X = cv.width - X; }
   return [X, Y];
 }
+function rectToCanvas(b) {
+  const [x1, y1] = T(b.x, b.y), [x2, y2] = T(b.x + b.w, b.y + b.h);
+  return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+}
+// Köpek filtresi için kişi kutusundan yüz bölgesini tahmin eder
+function faceFromBody(b) {
+  const fw = b.w * 0.30, fh = b.w * 0.39;
+  return { x: b.x + b.w / 2 - fw / 2, y: b.y + b.w * 0.13, w: fw, h: fh };
+}
 
 // ---------- Konfeti ve doğum günü yazısı ----------
 function spawnConfetti(n, burst) {
@@ -192,7 +211,6 @@ function spawnConfetti(n, burst) {
   }
 }
 function drawConfetti() {
-  // Doğum günü filtresi açıkken sürekli yeni konfeti düşer
   if (filter === 'bday' && confetti.length < 260 && Math.random() < 0.8) spawnConfetti(3, false);
   for (let i = confetti.length - 1; i >= 0; i--) {
     const p = confetti[i];
@@ -268,21 +286,26 @@ function draw() {
   ctx.restore();
   if (['mono', 'sepia', 'invert', 'comic'].includes(filter)) applyPixels(filter);
 
-  for (const f of faces) {
-    const [x1, y1] = T(f.box.x, f.box.y), [x2, y2] = T(f.box.x + f.box.width, f.box.y + f.box.height);
-    const x = Math.min(x1, x2), y = Math.min(y1, y2), w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
+  for (const t of tracks) {
+    // Kutuyu yumuşak şekilde hedefe kaydır
+    for (const key of ['x', 'y', 'w', 'h']) t.cur[key] += (t.tgt[key] - t.cur[key]) * 0.35;
+
     if (filter === 'dog') {
-      const dw = w * +$('dscale').value, dh = dw * (dogImg.height / dogImg.width);
-      const cx = x + w / 2 + (0.5 - 0.532) * dw;
-      const cy = y + h * (0.62 - +$('dlift').value) + (0.5 - 0.653) * dh;
+      const f = rectToCanvas(faceFromBody(t.cur));
+      const dw = f.w * +$('dscale').value, dh = dw * (dogImg.height / dogImg.width);
+      const cx = f.x + f.w / 2 + (0.5 - 0.532) * dw;
+      const cy = f.y + f.h * (0.62 - +$('dlift').value) + (0.5 - 0.653) * dh;
       ctx.drawImage(dogImg, cx - dw / 2, cy - dh / 2, dw, dh);
     } else {
-      const col = f.known ? '#16a34a' : '#dc2626';
-      ctx.lineWidth = 3; ctx.strokeStyle = col; ctx.strokeRect(x, y, w, h);
+      const r = rectToCanvas(t.cur);
+      const col = t.known ? '#16a34a' : '#dc2626';
+      ctx.lineWidth = 3; ctx.strokeStyle = col; ctx.strokeRect(r.x, r.y, r.w, r.h);
+      const label = t.name + (t.score ? ' ' + t.score.toFixed(2) : '');
       ctx.font = 'bold 18px -apple-system, sans-serif';
-      const tw = ctx.measureText(f.name).width + 16;
-      ctx.fillStyle = col; ctx.fillRect(x, y - 28, tw, 26);
-      ctx.fillStyle = '#fff'; ctx.fillText(f.name, x + 8, y - 9);
+      const tw = ctx.measureText(label).width + 16;
+      const ly = Math.max(28, r.y);
+      ctx.fillStyle = col; ctx.fillRect(r.x, ly - 28, tw, 26);
+      ctx.fillStyle = '#fff'; ctx.fillText(label, r.x + 8, ly - 9);
     }
   }
 
@@ -290,39 +313,131 @@ function draw() {
   drawBirthday();
 }
 
-// ---------- Algılama ----------
-function bestMatch(desc) {
-  let best = null;
-  for (const [n, arr] of Object.entries(people))
-    for (const a of arr) {
-      const d = faceapi.euclideanDistance(desc, a);
-      if (!best || d < best.d) best = { n, d };
-    }
-  return best;
+// ---------- Vücut imzası (görünüm özelliği) ----------
+function cropPerson(b) {
+  const x0 = Math.max(0, b.x), y0 = Math.max(0, b.y);
+  const x1 = Math.min(video.videoWidth, b.x + b.w), y1 = Math.min(video.videoHeight, b.y + b.h);
+  const sw = x1 - x0, sh = y1 - y0;
+  if (sw < 24 || sh < 24) return false;
+  cctx.drawImage(video, x0, y0, sw, sh, 0, 0, 224, 224);
+  return true;
 }
+function colorHist(p) {
+  // Üst gövde ve alt gövde için ayrı renk histogramı (15 kutu x 2 bölge)
+  const zones = [[10, 32], [32, 61]], out = [];
+  for (const [y0, y1] of zones) {
+    const hh = new Array(15).fill(0); let n = 0;
+    for (let y = y0; y < y1; y++) for (let x = 0; x < 32; x++) {
+      const i = (y * 32 + x) * 4, r = p[i], g = p[i+1], b = p[i+2];
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, v = mx / 255, s = mx ? d / mx : 0;
+      let bin;
+      if (s < 0.25 || v < 0.2) bin = v < 0.33 ? 12 : (v < 0.66 ? 13 : 14);
+      else {
+        let h;
+        if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4;
+        h *= 60; if (h < 0) h += 360;
+        bin = Math.floor(h / 30) % 12;
+      }
+      hh[bin]++; n++;
+    }
+    for (let i = 0; i < 15; i++) hh[i] /= (n || 1);
+    out.push(...hh);
+  }
+  return out;
+}
+async function signature(b) {
+  if (!cropPerson(b)) return null;
+  const t = net.infer(crop, true);
+  const a = await t.data(); t.dispose();
+  let n = 0; for (const v of a) n += v * v; n = Math.sqrt(n) || 1;
+  const e = Array.from(a, v => v / n);
+  sctx.drawImage(crop, 0, 0, 32, 64);
+  const h = colorHist(sctx.getImageData(0, 0, 32, 64).data);
+  return { e, h };
+}
+function sim(a, b) {
+  let dot = 0; for (let i = 0; i < a.e.length; i++) dot += a.e[i] * b.e[i];
+  let hs = 0;
+  for (let z = 0; z < 2; z++) { let m = 0; for (let i = 0; i < 15; i++) m += Math.min(a.h[z*15+i], b.h[z*15+i]); hs += m / 2; }
+  return 0.6 * dot + 0.4 * hs;
+}
+function personScore(sig, samples) {
+  const s = samples.map(x => sim(sig, x)).sort((a, b) => b - a).slice(0, 3);
+  return s.reduce((a, b) => a + b, 0) / s.length;
+}
+
+// Her kayıtlı kişi kadrajda en fazla bir kişiye verilir, geri kalanlar "Bilmiyorum" olur
+function identify(dets) {
+  dets.forEach(d => { d.name = 'Bilmiyorum'; d.known = false; d.score = 0; });
+  const pairs = [];
+  dets.forEach((d, i) => {
+    if (!d.sig) return;
+    for (const [n, arr] of Object.entries(people)) if (arr.length) pairs.push({ i, n, s: personScore(d.sig, arr) });
+  });
+  pairs.sort((a, b) => b.s - a.s);
+  pairs.forEach(p => { if (p.s > dets[p.i].score) dets[p.i].score = p.s; });
+  const usedD = new Set(), usedN = new Set(), thr = +$('thr').value;
+  for (const p of pairs) {
+    if (usedD.has(p.i) || usedN.has(p.n)) continue;
+    if (p.s >= thr) {
+      const d = dets[p.i];
+      d.name = p.n; d.known = true; d.score = p.s;
+      usedD.add(p.i); usedN.add(p.n);
+    }
+  }
+}
+
+function updateTracks(dets) {
+  const used = new Set(), next = [];
+  for (const d of dets) {
+    let best = -1, bd = 1e9;
+    tracks.forEach((t, i) => {
+      if (used.has(i)) return;
+      const dist = Math.hypot((t.tgt.x + t.tgt.w / 2) - (d.box.x + d.box.w / 2), (t.tgt.y + t.tgt.h / 2) - (d.box.y + d.box.h / 2));
+      if (dist < bd) { bd = dist; best = i; }
+    });
+    if (best >= 0 && bd < d.box.w * 0.6) {
+      used.add(best);
+      const t = tracks[best];
+      t.tgt = d.box; t.name = d.name; t.known = d.known; t.score = d.score;
+      next.push(t);
+    } else {
+      next.push({ cur: { ...d.box }, tgt: d.box, name: d.name, known: d.known, score: d.score });
+    }
+  }
+  tracks = next;
+}
+
+// ---------- Algılama ----------
 async function detect() {
   if (busy || !ready || !video.videoWidth) return;
   busy = true;
   try {
-    const res = await faceapi.detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
-      .withFaceLandmarks(true).withFaceDescriptors();
-    const thr = +$('thr').value, out = [];
+    const res = (await detector.detect(video, 10, 0.5)).filter(r => r.class === 'person');
+    const needSig = enrollName || Object.keys(people).length > 0;
+    const dets = [];
     for (const r of res) {
-      let name = 'Bilinmiyor', known = false;
-      const desc = Array.from(r.descriptor);
-      if (enrollName && enrollLeft > 0 && res.length === 1 && Date.now() - lastEnroll > 250) {
+      const [x, y, w, h] = r.bbox, box = { x, y, w, h };
+      const sig = needSig ? await signature(box) : null;
+      dets.push({ box, sig, name: 'Bilmiyorum', known: false, score: 0 });
+    }
+
+    if (enrollName && enrollLeft > 0) {
+      if (dets.length !== 1) {
+        status('Kayıt için kadrajda sadece sen olmalısın');
+      } else if (dets[0].sig && Date.now() - lastEnroll > 450) {
         lastEnroll = Date.now();
-        people[enrollName].push(desc); enrollLeft--;
-        name = enrollName; known = true;
+        const s = dets[0].sig;
+        people[enrollName].push({ e: s.e.map(v => +v.toFixed(4)), h: s.h.map(v => +v.toFixed(4)) });
+        enrollLeft--;
         status('Kayıt: ' + enrollName + ' — ' + (SAMPLES - enrollLeft) + '/' + SAMPLES);
         if (enrollLeft === 0) { status(enrollName + ' kaydedildi'); enrollName = null; save(); renderPeople(); }
-      } else {
-        const m = bestMatch(r.descriptor);
-        if (m && m.d < thr) { name = m.n; known = true; }
       }
-      out.push({ box: r.detection.box, name, known });
+      if (dets.length === 1) { dets[0].name = enrollName || dets[0].name; dets[0].known = !!enrollName; }
+    } else {
+      identify(dets);
     }
-    faces = out;
+    updateTracks(dets);
   } catch (e) { console.error(e); }
   busy = false;
 }
@@ -332,10 +447,10 @@ setInterval(detect, 100);
 (async function start() {
   try {
     status('Modeller yükleniyor…');
-    await Promise.all([
-      faceapi.nets.tinyFaceDetector.loadFromUri(MODELS),
-      faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODELS),
-      faceapi.nets.faceRecognitionNet.loadFromUri(MODELS)
+    await tf.ready();
+    [detector, net] = await Promise.all([
+      cocoSsd.load({ base: 'lite_mobilenet_v2' }),
+      mobilenet.load({ version: 1, alpha: 1.0 })
     ]);
     status('Kamera açılıyor…');
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
