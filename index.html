@@ -2,11 +2,11 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<title>Kişi Tanıma (Arka Kamera)</title>
+<title>Kişi Tanıma (Zoom)</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Kişi Tanıma Arka">
+<meta name="apple-mobile-web-app-title" content="Kişi Tanıma Zoom">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%232563eb'/%3E%3Ctext x='50' y='68' font-size='60' text-anchor='middle'%3E%F0%9F%9A%B6%3C/text%3E%3C/svg%3E">
 <style>
@@ -16,20 +16,19 @@
   html, body { margin:0; background:var(--bg); color:var(--fg); font-family:-apple-system, system-ui, sans-serif; }
   body { padding: env(safe-area-inset-top,0px) 14px env(safe-area-inset-bottom,0px); max-width: 900px; margin: 0 auto; }
   .stage { background:#000; border-radius:16px; overflow:hidden; margin-top:12px; display:flex; justify-content:center; min-height:200px; }
-  canvas { width:100%; height:auto; max-height:62vh; object-fit:contain; display:block; }
+  canvas { width:100%; height:auto; max-height:62vh; object-fit:contain; display:block; touch-action:none; }
   video { display:none; }
   .status { text-align:center; color:var(--mut); font-size:15px; margin:10px 0; }
   .row { display:flex; align-items:center; gap:10px; margin:8px 0; font-size:15px; }
   .row input[type=range] { flex:1; }
   .scroll { overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; padding-bottom:4px; }
   button, .btn { background:var(--btn); color:#fff; border:0; border-radius:10px; padding:9px 14px; font-size:15px; margin-right:6px; cursor:pointer; display:inline-block; }
-  button.off { background:var(--off); }
-  button.line, label.line { background:var(--chip); color:var(--fg); }
+  button.line { background:var(--chip); color:var(--fg); }
+  button.zb { font-size:20px; line-height:1; width:44px; padding:9px 0; text-align:center; }
   .chip { display:inline-flex; align-items:center; gap:6px; background:var(--chip); border-radius:99px; padding:6px 6px 6px 12px; margin-right:6px; font-size:15px; }
   .chip b { cursor:pointer; background:#ef4444; color:#fff; border-radius:99px; width:22px; height:22px; display:inline-flex; align-items:center; justify-content:center; font-size:13px; }
   .small { font-size:13px; color:var(--mut); }
   .sw { display:flex; align-items:center; gap:6px; }
-  #dogbox { display:none; }
 </style>
 </head>
 <body>
@@ -37,21 +36,18 @@
 <video id="v" playsinline muted autoplay></video>
 <div class="status" id="status">Yükleniyor…</div>
 
-<div class="row"><span>Hassasiyet</span><input type="range" id="thr" min="0.6" max="0.95" step="0.01" value="0.82"><span id="thrv" style="width:40px">0.82</span></div>
+<div class="row">
+  <button id="zout" class="line zb">−</button>
+  <input type="range" id="zoom" min="1" max="5" step="0.05" value="1">
+  <button id="zin" class="line zb">+</button>
+  <span id="zoomv" style="width:48px;text-align:right">1.0×</span>
+</div>
+<div class="small">Yakınlaştırmak için + / − butonlarını, kaydırıcıyı veya iki parmakla aç/kapa hareketini kullan. Yakınlaştırınca sürükleyerek görüntüyü kaydırabilirsin.</div>
+
+<div class="row" style="margin-top:12px"><span>Hassasiyet</span><input type="range" id="thr" min="0.6" max="0.95" step="0.01" value="0.82"><span id="thrv" style="width:40px">0.82</span></div>
 <div class="small">Yüksek değer daha sıkı eşleşme demek. Kutudaki sayı eşleşme puanıdır, ona bakarak ayarla.</div>
 
-<div class="scroll" id="filters" style="margin-top:8px"></div>
-
-<div id="dogbox">
-  <div class="row">
-    <label class="btn line">Resim seç<input type="file" id="dogfile" accept="image/*" hidden></label>
-    <span class="small" id="dogmsg">Resim seçilmedi, basit çizim gösteriliyor</span>
-  </div>
-  <div class="row"><span>Boyut</span><input type="range" id="dscale" min="0.8" max="2.2" step="0.01" value="1.35"></div>
-  <div class="row"><span>Yükseklik</span><input type="range" id="dlift" min="-0.3" max="0.3" step="0.01" value="0"></div>
-</div>
-
-<div class="row">
+<div class="row" style="margin-top:12px">
   <label class="sw"><input type="checkbox" id="flip"> Ters çevir</label>
   <label class="sw"><input type="checkbox" id="mirror"> Aynala</label>
   <button id="cam" class="line">Ön kameraya geç</button>
@@ -69,25 +65,19 @@
 <script>
 const $ = id => document.getElementById(id);
 const video = $('v'), cv = $('c'), ctx = cv.getContext('2d', { willReadFrequently: true });
-const tmp = document.createElement('canvas'), tctx = tmp.getContext('2d');
 const crop = document.createElement('canvas'); crop.width = 224; crop.height = 224;
 const cctx = crop.getContext('2d', { willReadFrequently: true });
 const small = document.createElement('canvas'); small.width = 32; small.height = 64;
 const sctx = small.getContext('2d', { willReadFrequently: true });
 
 const SAMPLES = 12;
-const FILTERS = [['none','Normal'],['mono','Siyah-Beyaz'],['sepia','Sepya'],['invert','Negatif'],['comic','Çizgi'],['pixel','Piksel'],['dog','🐶 Köpek'],['bday','🎉 Doğum günü']];
+const MAX_ZOOM = 5;
 
-// Doğum günü yazısındaki ismi buradan değiştir
-const BDAY_NAME = 'Göktuğ';
-const BDAY_TEXT = 'İyi ki doğdun ' + BDAY_NAME + '! 🎉';
-const CONFETTI_COLORS = ['#f43f5e', '#f59e0b', '#10b981', '#3b82f6', '#a855f7', '#eab308', '#ec4899'];
-
-let filter = 'none', tracks = [], ready = false, busy = false;
-let people = {}, enrollName = null, enrollLeft = 0, lastEnroll = 0, k = 1;
-let confetti = [], textStart = 0;
+let tracks = [], ready = false, busy = false;
+let people = {}, enrollName = null, enrollLeft = 0, lastEnroll = 0;
 let detector = null, net = null;
 let facing = 'environment', stream = null;
+let zoom = 1, panX = 0.5, panY = 0.5, V = { sx: 0, sy: 0, sw: 1, sh: 1 };
 try { people = JSON.parse(localStorage.getItem('bodies') || '{}'); } catch (e) {}
 
 function status(t) { $('status').textContent = t; }
@@ -97,22 +87,6 @@ function save() {
 }
 
 // ---------- UI ----------
-function renderFilters() {
-  $('filters').innerHTML = '';
-  FILTERS.forEach(([id, label]) => {
-    const b = document.createElement('button');
-    b.textContent = label;
-    if (filter !== id) b.className = 'off';
-    b.onclick = () => {
-      filter = id;
-      $('dogbox').style.display = id === 'dog' ? 'block' : 'none';
-      // Doğum günü filtresi seçilince konfeti ve yazı başlar
-      if (id === 'bday') { textStart = performance.now(); spawnConfetti(160, true); }
-      renderFilters();
-    };
-    $('filters').appendChild(b);
-  });
-}
 function renderPeople() {
   $('people').innerHTML = '';
   Object.keys(people).sort().forEach(n => {
@@ -129,58 +103,65 @@ $('add').onclick = () => {
   enrollName = n; enrollLeft = SAMPLES; people[n] = [];
   status('Tüm vücudunla kameraya dur, yavaşça dön ve biraz yaklaş / uzaklaş…');
 };
-renderFilters(); renderPeople();
+renderPeople();
 
-// ---------- Köpek resmi ----------
-let dogImg = null; // canvas veya image
-function removeWhite(img) {
-  const c = document.createElement('canvas'); c.width = img.naturalWidth || img.width; c.height = img.naturalHeight || img.height;
-  const x = c.getContext('2d'); x.drawImage(img, 0, 0);
-  const d = x.getImageData(0, 0, c.width, c.height), p = d.data;
-  let hasAlpha = false;
-  for (let i = 3; i < p.length; i += 4) if (p[i] < 255) { hasAlpha = true; break; }
-  if (!hasAlpha) for (let i = 0; i < p.length; i += 4) if (p[i] > 235 && p[i+1] > 235 && p[i+2] > 235) p[i+3] = 0;
-  x.putImageData(d, 0, 0);
-  return c;
+// ---------- Zoom ----------
+function setZoom(z) {
+  zoom = Math.min(MAX_ZOOM, Math.max(1, z));
+  $('zoom').value = zoom;
+  $('zoomv').textContent = zoom.toFixed(1) + '×';
+  if (zoom === 1) { panX = 0.5; panY = 0.5; }
 }
-function defaultDog() {
-  const W = 480, H = 551, c = document.createElement('canvas'); c.width = W; c.height = H;
-  const x = c.getContext('2d');
-  const el = (cx, cy, w, h, rot, col) => { x.save(); x.translate(cx, cy); x.rotate(rot); x.fillStyle = col; x.beginPath(); x.ellipse(0, 0, w / 2, h / 2, 0, 0, 7); x.fill(); x.restore(); };
-  el(W*.26, H*.22, W*.30, H*.24, -25*Math.PI/180, '#8b5a2b');
-  el(W*.79, H*.22, W*.30, H*.24, 25*Math.PI/180, '#8b5a2b');
-  el(W*.53, H*.66, W*.30, H*.14, 0, '#cc9966');
-  el(W*.53, H*.64, W*.14, H*.07, 0, 'rgba(0,0,0,.85)');
-  return c;
+// Ekranda görünen video bölgesini hesaplar
+function view() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const sw = vw / zoom, sh = vh / zoom;
+  const sx = Math.min(vw - sw, Math.max(0, panX * vw - sw / 2));
+  const sy = Math.min(vh - sh, Math.max(0, panY * vh - sh / 2));
+  panX = (sx + sw / 2) / vw; panY = (sy + sh / 2) / vh;
+  return { sx, sy, sw, sh };
 }
-function setDog(src) {
-  if (!src) { dogImg = defaultDog(); return; }
-  const im = new Image();
-  im.onload = () => { dogImg = removeWhite(im); $('dogmsg').textContent = 'Resim yüklendi'; };
-  im.src = src;
-}
-try { const s = localStorage.getItem('dog'); if (s) { setDog(s); } else dogImg = defaultDog(); } catch (e) { dogImg = defaultDog(); }
-$('dogfile').onchange = e => {
-  const f = e.target.files[0]; if (!f) return;
-  const r = new FileReader();
-  r.onload = () => {
-    const im = new Image();
-    im.onload = () => {
-      const m = 800, s = Math.min(1, m / Math.max(im.width, im.height));
-      const c = document.createElement('canvas'); c.width = im.width * s; c.height = im.height * s;
-      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
-      const url = c.toDataURL('image/png');
-      try { localStorage.setItem('dog', url); } catch (err) {}
-      setDog(url);
-    };
-    im.src = r.result;
-  };
-  r.readAsDataURL(f);
-};
+$('zoom').oninput = e => setZoom(+e.target.value);
+$('zin').onclick = () => setZoom(zoom + 0.25);
+$('zout').onclick = () => setZoom(zoom - 0.25);
+
+// İki parmakla yakınlaştırma, tek parmakla kaydırma
+const ptrs = new Map();
+let pinch0 = null;
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId);
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2) {
+    const [a, b] = [...ptrs.values()];
+    pinch0 = { d: Math.hypot(a.x - b.x, a.y - b.y), z: zoom };
+  }
+});
+cv.addEventListener('pointermove', e => {
+  const p = ptrs.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  if (ptrs.size === 2 && pinch0) {
+    const [a, b] = [...ptrs.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinch0.d > 0) setZoom(pinch0.z * d / pinch0.d);
+  } else if (ptrs.size === 1 && zoom > 1 && video.videoWidth) {
+    const r = cv.getBoundingClientRect();
+    const shown = Math.min(r.width / cv.width, r.height / cv.height) || 1;
+    const kz = cv.width / V.sw;
+    const sxm = ($('flip').checked !== $('mirror').checked) ? -1 : 1;
+    const sym = $('flip').checked ? -1 : 1;
+    panX += (-dx / shown / kz * sxm) / video.videoWidth;
+    panY += (-dy / shown / kz * sym) / video.videoHeight;
+  }
+});
+const endPtr = e => { ptrs.delete(e.pointerId); pinch0 = null; };
+cv.addEventListener('pointerup', endPtr);
+cv.addEventListener('pointercancel', endPtr);
 
 // ---------- Koordinat dönüşümü ----------
 function T(x, y) {
-  let X = x * k, Y = y * k;
+  const kz = cv.width / V.sw;
+  let X = (x - V.sx) * kz, Y = (y - V.sy) * kz;
   if ($('flip').checked) { X = cv.width - X; Y = cv.height - Y; }
   if ($('mirror').checked) { X = cv.width - X; }
   return [X, Y];
@@ -189,130 +170,44 @@ function rectToCanvas(b) {
   const [x1, y1] = T(b.x, b.y), [x2, y2] = T(b.x + b.w, b.y + b.h);
   return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
 }
-// Köpek filtresi için kişi kutusundan yüz bölgesini tahmin eder
-function faceFromBody(b) {
-  const fw = b.w * 0.30, fh = b.w * 0.39;
-  return { x: b.x + b.w / 2 - fw / 2, y: b.y + b.w * 0.13, w: fw, h: fh };
-}
-
-// ---------- Konfeti ve doğum günü yazısı ----------
-function spawnConfetti(n, burst) {
-  for (let i = 0; i < n; i++) {
-    confetti.push({
-      x: Math.random() * cv.width,
-      y: burst ? -Math.random() * cv.height * 0.6 : -10,
-      vx: (Math.random() - 0.5) * 2,
-      vy: 2 + Math.random() * 3,
-      s: 6 + Math.random() * 8,
-      c: CONFETTI_COLORS[(Math.random() * CONFETTI_COLORS.length) | 0],
-      r: Math.random() * 6.28,
-      vr: (Math.random() - 0.5) * 0.3,
-      w: Math.random() * 6.28,
-      round: Math.random() < 0.4
-    });
-  }
-}
-function drawConfetti() {
-  if (filter === 'bday' && confetti.length < 260 && Math.random() < 0.8) spawnConfetti(3, false);
-  for (let i = confetti.length - 1; i >= 0; i--) {
-    const p = confetti[i];
-    p.w += 0.08; p.x += p.vx + Math.sin(p.w) * 0.8; p.y += p.vy; p.r += p.vr;
-    if (p.y > cv.height + 20) { confetti.splice(i, 1); continue; }
-    ctx.save();
-    ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.c;
-    if (p.round) { ctx.beginPath(); ctx.arc(0, 0, p.s / 2, 0, 7); ctx.fill(); }
-    else ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2);
-    ctx.restore();
-  }
-}
-function drawBirthday() {
-  if (filter !== 'bday') return;
-  const t = (performance.now() - textStart) / 1000;
-  const fs = Math.max(20, cv.width * 0.065);
-  const pop = Math.min(1, t * 3);
-  const sc = (0.6 + 0.4 * pop) * (1 + 0.03 * Math.sin(t * 5));
-  ctx.save();
-  ctx.translate(cv.width / 2, fs * 1.4);
-  ctx.scale(sc, sc);
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = 'bold ' + fs + 'px -apple-system, system-ui, sans-serif';
-  ctx.lineJoin = 'round'; ctx.lineWidth = fs * 0.18; ctx.strokeStyle = 'rgba(0,0,0,.75)';
-  ctx.strokeText(BDAY_TEXT, 0, 0);
-  const g = ctx.createLinearGradient(-cv.width * 0.3, 0, cv.width * 0.3, 0);
-  g.addColorStop(0, '#fde047'); g.addColorStop(0.5, '#f472b6'); g.addColorStop(1, '#60a5fa');
-  ctx.fillStyle = g; ctx.fillText(BDAY_TEXT, 0, 0);
-  ctx.restore();
-}
 
 // ---------- Çizim ----------
-function applyPixels(f) {
-  const d = ctx.getImageData(0, 0, cv.width, cv.height), p = d.data;
-  if (f === 'mono' || f === 'sepia') {
-    for (let i = 0; i < p.length; i += 4) {
-      const r = p[i], g = p[i+1], b = p[i+2], l = .299*r + .587*g + .114*b;
-      if (f === 'mono') { p[i] = p[i+1] = p[i+2] = l; }
-      else {
-        const tr = .393*r + .769*g + .189*b, tg = .349*r + .686*g + .168*b, tb = .272*r + .534*g + .131*b;
-        p[i] = Math.min(255, tr); p[i+1] = Math.min(255, tg); p[i+2] = Math.min(255, tb);
-      }
-    }
-  } else if (f === 'invert') {
-    for (let i = 0; i < p.length; i += 4) { p[i] = 255 - p[i]; p[i+1] = 255 - p[i+1]; p[i+2] = 255 - p[i+2]; }
-  } else if (f === 'comic') {
-    const w = cv.width, h = cv.height, lum = new Float32Array(w * h);
-    for (let i = 0, j = 0; i < p.length; i += 4, j++) lum[j] = .299*p[i] + .587*p[i+1] + .114*p[i+2];
-    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
-      const j = y * w + x, i = j * 4;
-      const gx = lum[j+1] - lum[j-1], gy = lum[j+w] - lum[j-w];
-      const edge = Math.abs(gx) + Math.abs(gy) > 60;
-      for (let c = 0; c < 3; c++) p[i+c] = edge ? 0 : Math.round(p[i+c] / 64) * 64;
-    }
-  }
-  ctx.putImageData(d, 0, 0);
-}
 function draw() {
   requestAnimationFrame(draw);
   if (!video.videoWidth) return;
   const W = cv.width, H = cv.height;
+  V = view();
   ctx.save();
   ctx.translate(W / 2, H / 2);
   if ($('flip').checked) ctx.rotate(Math.PI);
   if ($('mirror').checked) ctx.scale(-1, 1);
-  if (filter === 'pixel') {
-    tmp.width = Math.round(W / 24); tmp.height = Math.round(H / 24);
-    tctx.drawImage(video, 0, 0, tmp.width, tmp.height);
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(tmp, -W / 2, -H / 2, W, H);
-    ctx.imageSmoothingEnabled = true;
-  } else ctx.drawImage(video, -W / 2, -H / 2, W, H);
+  ctx.drawImage(video, V.sx, V.sy, V.sw, V.sh, -W / 2, -H / 2, W, H);
   ctx.restore();
-  if (['mono', 'sepia', 'invert', 'comic'].includes(filter)) applyPixels(filter);
 
   for (const t of tracks) {
     // Kutuyu yumuşak şekilde hedefe kaydır
     for (const key of ['x', 'y', 'w', 'h']) t.cur[key] += (t.tgt[key] - t.cur[key]) * 0.35;
 
-    if (filter === 'dog') {
-      const f = rectToCanvas(faceFromBody(t.cur));
-      const dw = f.w * +$('dscale').value, dh = dw * (dogImg.height / dogImg.width);
-      const cx = f.x + f.w / 2 + (0.5 - 0.532) * dw;
-      const cy = f.y + f.h * (0.62 - +$('dlift').value) + (0.5 - 0.653) * dh;
-      ctx.drawImage(dogImg, cx - dw / 2, cy - dh / 2, dw, dh);
-    } else {
-      const r = rectToCanvas(t.cur);
-      const col = t.known ? '#16a34a' : '#dc2626';
-      ctx.lineWidth = 3; ctx.strokeStyle = col; ctx.strokeRect(r.x, r.y, r.w, r.h);
-      const label = t.name + (t.score ? ' ' + t.score.toFixed(2) : '');
-      ctx.font = 'bold 18px -apple-system, sans-serif';
-      const tw = ctx.measureText(label).width + 16;
-      const ly = Math.max(28, r.y);
-      ctx.fillStyle = col; ctx.fillRect(r.x, ly - 28, tw, 26);
-      ctx.fillStyle = '#fff'; ctx.fillText(label, r.x + 8, ly - 9);
-    }
+    const r = rectToCanvas(t.cur);
+    const col = t.known ? '#16a34a' : '#dc2626';
+    ctx.lineWidth = 3; ctx.strokeStyle = col; ctx.strokeRect(r.x, r.y, r.w, r.h);
+    const label = t.name + (t.score ? ' ' + t.score.toFixed(2) : '');
+    ctx.font = 'bold 18px -apple-system, sans-serif';
+    const tw = ctx.measureText(label).width + 16;
+    const lx = Math.min(Math.max(0, r.x), Math.max(0, W - tw));
+    const ly = Math.min(H - 2, Math.max(28, r.y));
+    ctx.fillStyle = col; ctx.fillRect(lx, ly - 28, tw, 26);
+    ctx.fillStyle = '#fff'; ctx.fillText(label, lx + 8, ly - 9);
   }
 
-  drawConfetti();
-  drawBirthday();
+  // Yakınlaştırma göstergesi
+  if (zoom > 1) {
+    const txt = zoom.toFixed(1) + '×';
+    ctx.font = 'bold 16px -apple-system, sans-serif';
+    const w = ctx.measureText(txt).width + 14;
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(W - w - 8, 8, w, 26);
+    ctx.fillStyle = '#fff'; ctx.fillText(txt, W - w - 1, 27);
+  }
 }
 
 // ---------- Vücut imzası (görünüm özelliği) ----------
@@ -410,7 +305,7 @@ function updateTracks(dets) {
   tracks = next;
 }
 
-// ---------- Algılama ----------
+// ---------- Algılama (her zaman tüm kare üzerinde çalışır) ----------
 async function detect() {
   if (busy || !ready || !video.videoWidth) return;
   busy = true;
@@ -460,8 +355,8 @@ async function startCamera() {
   await new Promise(r => video.videoWidth ? r() : (video.onloadedmetadata = r));
   cv.width = Math.min(960, video.videoWidth);
   cv.height = Math.round(cv.width * video.videoHeight / video.videoWidth);
-  k = cv.width / video.videoWidth;
   tracks = [];
+  setZoom(1);
   // Ön kamerada ayna görüntüsü, arka kamerada normal görüntü
   $('mirror').checked = facing === 'user';
   $('cam').textContent = facing === 'user' ? 'Arka kameraya geç' : 'Ön kameraya geç';
